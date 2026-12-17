@@ -1,5 +1,5 @@
 use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -23,16 +23,28 @@ impl RatchetKey {
         Self(self.0)
     }
 
-    /// Advances the forward-secret hash chain by one step:
-    /// `next_key = SHA256(b"decoypath-v1-ratchet-advance:" || current_key)`.
+    /// Advances the forward-secret key chain by one step:
+    /// `next_key = HMAC-SHA256(current_key, b"decoypath-v2-chain-next")`.
     pub fn derive_next(&self) -> Self {
-        let mut hasher = Sha256::new();
-        hasher.update(b"decoypath-v1-ratchet-advance:");
-        hasher.update(&self.0);
-        let digest = hasher.finalize();
-        let mut next_bytes = [0u8; 32];
-        next_bytes.copy_from_slice(&digest);
-        Self(next_bytes)
+        self.derive_labelled(b"decoypath-v2-chain-next")
+    }
+
+    /// Derives the single-use key that protects one message:
+    /// `message_key = HMAC-SHA256(current_key, b"decoypath-v2-message-key")`.
+    ///
+    /// The message key is separate from the chain key on purpose. A message key that is kept for a
+    /// late packet can open that one packet only; it cannot be used to work out any other key.
+    pub fn derive_message_key(&self) -> Self {
+        self.derive_labelled(b"decoypath-v2-message-key")
+    }
+
+    /// Derives the first chain key for one direction of a channel from the handshake root key.
+    pub(crate) fn derive_direction(root: &[u8; 32], label: &[u8]) -> Self {
+        hmac_sha256(root, label)
+    }
+
+    fn derive_labelled(&self, label: &[u8]) -> Self {
+        hmac_sha256(&self.0, label)
     }
 
     /// Constant-time key equality comparison to prevent timing side-channels.
@@ -57,6 +69,18 @@ impl std::fmt::Debug for RatchetKey {
     }
 }
 
+fn hmac_sha256(key: &[u8; 32], label: &[u8]) -> RatchetKey {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(label);
+    let mut digest = mac.finalize().into_bytes();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    digest.as_mut_slice().zeroize();
+    let key = RatchetKey(out);
+    out.zeroize();
+    key
+}
+
 /// Deterministically selects a path slot index in range `[0 .. n_paths)` using HMAC-SHA256.
 ///
 /// Returns `Err(PathEngineError::InvalidPathCount)` if `n_paths == 0`.
@@ -69,8 +93,7 @@ pub fn select_slot(
         return Err(PathEngineError::InvalidPathCount);
     }
 
-    let mut mac = HmacSha256::new_from_slice(key)
-        .map_err(|_| PathEngineError::HmacFailure)?;
+    let mut mac = HmacSha256::new_from_slice(key).map_err(|_| PathEngineError::HmacFailure)?;
     mac.update(message_id);
     let result = mac.finalize();
     let code_bytes = result.into_bytes();

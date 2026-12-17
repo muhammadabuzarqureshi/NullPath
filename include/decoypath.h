@@ -60,7 +60,11 @@ int32_t decoypath_responder_respond(
     size_t n_paths
 );
 
-/* Finalizes initiator handshake session. ALWAYS consumes and frees state handle on success or failure. */
+/*
+ * Finalizes the initiator handshake.
+ * Every call with a non-null state consumes and frees it, on success and on every error, also when
+ * another argument is null. Do not use or free the state afterwards. On error *out_channel is NULL.
+ */
 int32_t decoypath_initiator_finalize(
     DecoypathInitiatorState *state,
     const uint8_t *resp_payload,
@@ -69,7 +73,17 @@ int32_t decoypath_initiator_finalize(
     size_t n_paths
 );
 
-/* Encrypts and distributes payload into multi-path envelopes */
+/*
+ * Writes the sequence number the next decoypath_channel_send() will use.
+ * The receiver needs this number. Each direction counts from 0 on its own.
+ */
+int32_t decoypath_channel_next_send_seq(const DecoypathChannel *channel, uint64_t *out_seq);
+
+/*
+ * Encrypts a payload into n_paths envelopes of 1024 bytes, written one after another.
+ * On DECOYPATH_ERR_BUFFER_TOO_SMALL, *out_envelopes_len holds the size needed and nothing was sent:
+ * call again with a larger buffer.
+ */
 int32_t decoypath_channel_send(
     DecoypathChannel *channel,
     const uint8_t *payload,
@@ -80,7 +94,11 @@ int32_t decoypath_channel_send(
     size_t *out_envelopes_len
 );
 
-/* Receives and decrypts multi-path envelopes */
+/*
+ * Authenticates and decrypts one set of envelopes.
+ * On DECOYPATH_ERR_BUFFER_TOO_SMALL, *out_payload_len holds the size needed and the message is kept:
+ * call again with the same envelopes. DECOYPATH_MAX_PAYLOAD_SIZE bytes are always enough.
+ */
 int32_t decoypath_channel_receive(
     DecoypathChannel *channel,
     const uint8_t *envelopes,

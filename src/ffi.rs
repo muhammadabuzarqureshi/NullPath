@@ -9,7 +9,7 @@ use std::panic::catch_unwind;
 use std::slice;
 use zeroize::Zeroize;
 
-use crate::channel::{SecureChannel, MAX_MESSAGE_ID_LEN};
+use crate::channel::{Role, SecureChannel, MAX_MESSAGE_ID_LEN};
 use crate::crypto::generate_identity_keypair;
 use crate::envelope::{ENVELOPE_TOTAL_LEN, MAX_PAYLOAD_SIZE};
 use crate::errors::ChannelError;
@@ -43,7 +43,7 @@ pub struct DecoypathChannel(pub(crate) SecureChannel);
 
 /// Returns the C ABI library version number (1).
 #[no_mangle]
-pub unsafe extern "C" fn decoypath_abi_version() -> i32 {
+pub extern "C" fn decoypath_abi_version() -> i32 {
     1
 }
 
@@ -65,7 +65,9 @@ pub unsafe extern "C" fn decoypath_generate_identity_keypair(
         let priv_slice = slice::from_raw_parts_mut(out_priv, 32);
         let pub_slice = slice::from_raw_parts_mut(out_pub, 32);
 
-        priv_slice.copy_from_slice(&priv_key.0.to_bytes());
+        let mut priv_bytes = priv_key.0.to_bytes();
+        priv_slice.copy_from_slice(&priv_bytes);
+        priv_bytes.zeroize();
         pub_slice.copy_from_slice(pub_key.as_bytes());
 
         DECOYPATH_OK
@@ -95,13 +97,14 @@ pub unsafe extern "C" fn decoypath_initiator_initiate(
         {
             return DECOYPATH_ERR_NULL_POINTER;
         }
+        *out_state = std::ptr::null_mut();
 
         if *out_payload_len < INIT_PAYLOAD_LEN {
             *out_payload_len = INIT_PAYLOAD_LEN;
             return DECOYPATH_ERR_BUFFER_TOO_SMALL;
         }
 
-        let priv_bytes: [u8; 32] = match slice::from_raw_parts(init_priv, 32).try_into() {
+        let mut priv_bytes: [u8; 32] = match slice::from_raw_parts(init_priv, 32).try_into() {
             Ok(arr) => arr,
             Err(_) => return DECOYPATH_ERR_INVALID_PAYLOAD,
         };
@@ -111,6 +114,7 @@ pub unsafe extern "C" fn decoypath_initiator_initiate(
         };
 
         let priv_key = IdentityPrivateKey::new(priv_bytes);
+        priv_bytes.zeroize();
         let pub_key = match ed25519_dalek::VerifyingKey::from_bytes(&pub_bytes) {
             Ok(vk) => vk,
             Err(_) => return DECOYPATH_ERR_INVALID_PAYLOAD,
@@ -155,6 +159,7 @@ pub unsafe extern "C" fn decoypath_responder_respond(
         {
             return DECOYPATH_ERR_NULL_POINTER;
         }
+        *out_channel = std::ptr::null_mut();
 
         if init_payload_len != INIT_PAYLOAD_LEN {
             return DECOYPATH_ERR_INVALID_PAYLOAD;
@@ -169,11 +174,12 @@ pub unsafe extern "C" fn decoypath_responder_respond(
             return DECOYPATH_ERR_INVALID_PAYLOAD;
         }
 
-        let priv_bytes: [u8; 32] = match slice::from_raw_parts(resp_priv, 32).try_into() {
+        let mut priv_bytes: [u8; 32] = match slice::from_raw_parts(resp_priv, 32).try_into() {
             Ok(arr) => arr,
             Err(_) => return DECOYPATH_ERR_INVALID_PAYLOAD,
         };
         let priv_key = IdentityPrivateKey::new(priv_bytes);
+        priv_bytes.zeroize();
 
         let expected_pub = if !expected_init_pub.is_null() {
             let bytes: [u8; 32] = match slice::from_raw_parts(expected_init_pub, 32).try_into() {
@@ -204,7 +210,7 @@ pub unsafe extern "C" fn decoypath_responder_respond(
         payload_slice.copy_from_slice(&resp_payload.to_bytes());
         *out_payload_len = RESP_PAYLOAD_LEN;
 
-        let channel = SecureChannel::new(root_key, n_paths);
+        let channel = SecureChannel::new(root_key, Role::Responder, n_paths);
         let channel_box = Box::new(DecoypathChannel(channel));
         *out_channel = Box::into_raw(channel_box);
 
@@ -217,9 +223,9 @@ pub unsafe extern "C" fn decoypath_responder_respond(
 /// Finalizes the initiator handshake session using responder payload, creating a `DecoypathChannel`.
 ///
 /// # Safety
-/// Takes ownership of non-null `state` pointer immediately after null check and frees it upon exit on
-/// BOTH success and failure paths. The caller must NEVER call `decoypath_initiator_state_free` on this
-/// pointer after calling this function.
+/// Every call with a non-null `state` consumes and frees it, on success and on every error, including
+/// when another argument is null. The caller must not use or free `state` after this call.
+/// On error `*out_channel` is set to null.
 #[no_mangle]
 pub unsafe extern "C" fn decoypath_initiator_finalize(
     state: *mut DecoypathInitiatorState,
@@ -229,12 +235,19 @@ pub unsafe extern "C" fn decoypath_initiator_finalize(
     n_paths: usize,
 ) -> i32 {
     let result = catch_unwind(|| {
-        if state.is_null() || resp_payload.is_null() || out_channel.is_null() {
+        if !out_channel.is_null() {
+            *out_channel = std::ptr::null_mut();
+        }
+        if state.is_null() {
             return DECOYPATH_ERR_NULL_POINTER;
         }
 
-        // UNCONDITIONAL OWNERSHIP TRANSFER: Take Box ownership immediately after null check
+        // Take ownership first, so every return below frees the state.
         let state_box = Box::from_raw(state);
+
+        if resp_payload.is_null() || out_channel.is_null() {
+            return DECOYPATH_ERR_NULL_POINTER;
+        }
 
         if resp_payload_len != RESP_PAYLOAD_LEN {
             return DECOYPATH_ERR_INVALID_PAYLOAD;
@@ -255,7 +268,7 @@ pub unsafe extern "C" fn decoypath_initiator_finalize(
             Err(_) => return DECOYPATH_ERR_AUTHENTICATION_FAILED,
         };
 
-        let channel = SecureChannel::new(root_key, n_paths);
+        let channel = SecureChannel::new(root_key, Role::Initiator, n_paths);
         let channel_box = Box::new(DecoypathChannel(channel));
         *out_channel = Box::into_raw(channel_box);
 
@@ -265,7 +278,10 @@ pub unsafe extern "C" fn decoypath_initiator_finalize(
     result.unwrap_or(DECOYPATH_ERR_PANIC)
 }
 
-/// Encrypts and packs a payload into multi-path envelope buffers across C ABI boundary.
+/// Encrypts a payload into `n_paths` envelopes of 1024 bytes each, written one after another.
+///
+/// If the buffer is too small, `*out_envelopes_len` is set to the size needed and nothing is sent:
+/// call again with a larger buffer. The sequence number is not used up.
 ///
 /// # Safety
 /// Caller must pass valid non-null pointers and allocated buffer memory.
@@ -298,6 +314,14 @@ pub unsafe extern "C" fn decoypath_channel_send(
         }
 
         let channel_ref = &mut (*channel).0;
+
+        // Check the buffer before sending: `send` uses up a key and a sequence number.
+        let required_len = channel_ref.n_paths() * ENVELOPE_TOTAL_LEN;
+        if *out_envelopes_len < required_len {
+            *out_envelopes_len = required_len;
+            return DECOYPATH_ERR_BUFFER_TOO_SMALL;
+        }
+
         let payload_slice = slice::from_raw_parts(payload, payload_len);
         let msg_id_slice = slice::from_raw_parts(message_id, message_id_len);
 
@@ -307,12 +331,6 @@ pub unsafe extern "C" fn decoypath_channel_send(
             Err(ChannelError::InvalidSequence) => return DECOYPATH_ERR_INVALID_SEQUENCE,
             Err(_) => return DECOYPATH_ERR_CRYPTO_FAILURE,
         };
-
-        let required_len = envelopes.len() * ENVELOPE_TOTAL_LEN;
-        if *out_envelopes_len < required_len {
-            *out_envelopes_len = required_len;
-            return DECOYPATH_ERR_BUFFER_TOO_SMALL;
-        }
 
         let out_slice = slice::from_raw_parts_mut(out_envelopes, required_len);
         for (i, env) in envelopes.iter().enumerate() {
@@ -327,7 +345,11 @@ pub unsafe extern "C" fn decoypath_channel_send(
     result.unwrap_or(DECOYPATH_ERR_PANIC)
 }
 
-/// Receives, authenticates, and decrypts multi-path envelope buffers across C ABI boundary.
+/// Authenticates and decrypts one set of envelopes.
+///
+/// If the buffer is too small, `*out_payload_len` is set to the size needed and the message is kept:
+/// call again with the same envelopes and a larger buffer. `DECOYPATH_MAX_PAYLOAD_SIZE` bytes are
+/// always enough.
 ///
 /// # Safety
 /// Caller must pass valid non-null pointers and allocated buffer memory.
@@ -377,22 +399,22 @@ pub unsafe extern "C" fn decoypath_channel_receive(
         let channel_ref = &mut (*channel).0;
         let msg_id_slice = slice::from_raw_parts(message_id, message_id_len);
 
-        let mut decrypted = match channel_ref.receive(&envelope_vec, seq, msg_id_slice) {
-            Ok(p) => p,
-            Err(ChannelError::ReplayedSequence) => return DECOYPATH_ERR_REPLAYED_SEQUENCE,
-            Err(ChannelError::SkippedKeyExpired) => return DECOYPATH_ERR_SKIPPED_KEY_EXPIRED,
-            Err(ChannelError::InvalidSequence) => return DECOYPATH_ERR_INVALID_SEQUENCE,
-            Err(ChannelError::InvalidMessageId) => return DECOYPATH_ERR_INVALID_MESSAGE_ID,
-            Err(ChannelError::AuthenticationFailed) => return DECOYPATH_ERR_AUTHENTICATION_FAILED,
-            Err(_) => return DECOYPATH_ERR_CRYPTO_FAILURE,
-        };
-
-        if *out_payload_len < decrypted.len() {
-            *out_payload_len = decrypted.len();
-            // Zeroize intermediate decrypted plaintext buffer before returning error
-            decrypted.zeroize();
-            return DECOYPATH_ERR_BUFFER_TOO_SMALL;
-        }
+        let mut decrypted =
+            match channel_ref.receive_limited(&envelope_vec, seq, msg_id_slice, *out_payload_len) {
+                Ok(p) => p,
+                Err(ChannelError::BufferTooSmall { needed }) => {
+                    *out_payload_len = needed;
+                    return DECOYPATH_ERR_BUFFER_TOO_SMALL;
+                }
+                Err(ChannelError::ReplayedSequence) => return DECOYPATH_ERR_REPLAYED_SEQUENCE,
+                Err(ChannelError::SkippedKeyExpired) => return DECOYPATH_ERR_SKIPPED_KEY_EXPIRED,
+                Err(ChannelError::InvalidSequence) => return DECOYPATH_ERR_INVALID_SEQUENCE,
+                Err(ChannelError::InvalidMessageId) => return DECOYPATH_ERR_INVALID_MESSAGE_ID,
+                Err(ChannelError::AuthenticationFailed) => {
+                    return DECOYPATH_ERR_AUTHENTICATION_FAILED
+                }
+                Err(_) => return DECOYPATH_ERR_CRYPTO_FAILURE,
+            };
 
         let out_slice = slice::from_raw_parts_mut(out_payload, decrypted.len());
         out_slice.copy_from_slice(&decrypted);
@@ -401,6 +423,28 @@ pub unsafe extern "C" fn decoypath_channel_receive(
         // Zeroize Rust-owned intermediate after copying out
         decrypted.zeroize();
 
+        DECOYPATH_OK
+    });
+
+    result.unwrap_or(DECOYPATH_ERR_PANIC)
+}
+
+/// Writes the sequence number the next `decoypath_channel_send` will use to `*out_seq`.
+/// The receiver needs this number to open that message.
+///
+/// # Safety
+/// `channel` and `out_seq` must be valid pointers or null.
+#[no_mangle]
+pub unsafe extern "C" fn decoypath_channel_next_send_seq(
+    channel: *const DecoypathChannel,
+    out_seq: *mut u64,
+) -> i32 {
+    let result = catch_unwind(|| {
+        if channel.is_null() || out_seq.is_null() {
+            return DECOYPATH_ERR_NULL_POINTER;
+        }
+        let channel_ref = &(*channel).0;
+        *out_seq = channel_ref.next_send_seq();
         DECOYPATH_OK
     });
 

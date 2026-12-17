@@ -9,8 +9,8 @@ fn setup_channel_pair(n_paths: usize) -> (SecureChannel, SecureChannel) {
         ResponderState::respond(&resp_priv, Some(&init_pub), &init_payload).unwrap();
     let init_root_key = init_state.finalize(&resp_payload).unwrap();
 
-    let sender = SecureChannel::new(init_root_key, n_paths);
-    let receiver = SecureChannel::new(resp_root_key, n_paths);
+    let sender = SecureChannel::new(init_root_key, Role::Initiator, n_paths);
+    let receiver = SecureChannel::new(resp_root_key, Role::Responder, n_paths);
 
     (sender, receiver)
 }
@@ -157,4 +157,117 @@ fn test_oversized_message_id_rejected() {
     let dummy_env = vec![[0u8; 1024]; 4];
     let recv_res = receiver.receive(&dummy_env, 0, &oversized_msg_id);
     assert_eq!(recv_res.err(), Some(ChannelError::InvalidMessageId));
+}
+
+#[test]
+fn both_sides_can_send_at_the_same_time() {
+    let (mut alice, mut bob) = setup_channel_pair(4);
+
+    let from_alice = alice.send(b"hi bob", b"a0").unwrap();
+    let from_bob = bob.send(b"hi alice", b"b0").unwrap();
+
+    assert_eq!(bob.receive(&from_alice, 0, b"a0").unwrap(), b"hi bob");
+    assert_eq!(alice.receive(&from_bob, 0, b"b0").unwrap(), b"hi alice");
+}
+
+#[test]
+fn long_conversation_in_both_directions_out_of_order() {
+    let (mut alice, mut bob) = setup_channel_pair(3);
+    let id = |i: u64| i.to_be_bytes();
+
+    for round in 0..20u64 {
+        // Alice sends three messages while Bob sends one; Bob gets Alice's in reverse.
+        let sent: Vec<_> = (0..3)
+            .map(|_| {
+                let seq = alice.next_send_seq();
+                (
+                    seq,
+                    alice.send(format!("a{seq}").as_bytes(), &id(seq)).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(bob.next_send_seq(), round);
+        let reply = bob
+            .send(format!("b{round}").as_bytes(), &id(round))
+            .unwrap();
+
+        for (seq, envelopes) in sent.iter().rev() {
+            let text = bob.receive(envelopes, *seq, &id(*seq)).unwrap();
+            assert_eq!(text, format!("a{seq}").as_bytes());
+        }
+        let text = alice.receive(&reply, round, &id(round)).unwrap();
+        assert_eq!(text, format!("b{round}").as_bytes());
+    }
+}
+
+#[test]
+fn a_message_cannot_be_reflected_to_its_sender() {
+    let (mut alice, _bob) = setup_channel_pair(4);
+    let envelopes = alice.send(b"mine", b"m").unwrap();
+    assert_eq!(
+        alice.receive(&envelopes, 0, b"m").err(),
+        Some(ChannelError::AuthenticationFailed)
+    );
+}
+
+#[test]
+fn failed_send_does_not_use_up_a_sequence_number() {
+    let (mut alice, mut bob) = setup_channel_pair(4);
+    assert_eq!(
+        alice.send(&[0u8; MAX_PAYLOAD_SIZE + 1], b"m").err(),
+        Some(ChannelError::PayloadTooLarge)
+    );
+    assert_eq!(alice.next_send_seq(), 0);
+    let envelopes = alice.send(&[7u8; MAX_PAYLOAD_SIZE], b"m").unwrap();
+    assert_eq!(
+        bob.receive(&envelopes, 0, b"m").unwrap(),
+        [7u8; MAX_PAYLOAD_SIZE]
+    );
+}
+
+#[test]
+fn too_small_limit_keeps_the_message() {
+    let (mut alice, mut bob) = setup_channel_pair(4);
+    let first = alice.send(b"first", b"m0").unwrap();
+    let second = alice.send(b"second", b"m1").unwrap();
+
+    // For a packet that is ahead, and then for a late one.
+    for (envelopes, seq, id, text) in [
+        (&second, 1, b"m1", &b"second"[..]),
+        (&first, 0, b"m0", &b"first"[..]),
+    ] {
+        assert_eq!(
+            bob.receive_limited(envelopes, seq, id, 2).err(),
+            Some(ChannelError::BufferTooSmall { needed: text.len() })
+        );
+        assert_eq!(
+            bob.receive_limited(envelopes, seq, id, text.len()).unwrap(),
+            text
+        );
+    }
+}
+
+#[test]
+fn skip_window_limit_is_exact() {
+    let (mut alice, mut bob) = setup_channel_pair(2);
+    for i in 0..MAX_SKIP_WINDOW {
+        let envelopes = alice.send(b"x", b"m").unwrap();
+        if i == MAX_SKIP_WINDOW - 1 {
+            assert_eq!(bob.receive(&envelopes, i as u64, b"m").unwrap(), b"x");
+        }
+    }
+    let (_, mut other) = setup_channel_pair(2);
+    let junk = [[0u8; ENVELOPE_TOTAL_LEN]; 2];
+    assert_eq!(
+        other.receive(&junk, MAX_SKIP_WINDOW as u64, b"m").err(),
+        Some(ChannelError::InvalidSequence)
+    );
+}
+
+#[test]
+fn wrong_number_of_envelopes_is_rejected() {
+    let (mut alice, mut bob) = setup_channel_pair(4);
+    let envelopes = alice.send(b"x", b"m").unwrap();
+    assert!(bob.receive(&envelopes[..3], 0, b"m").is_err());
+    assert_eq!(bob.receive(&envelopes, 0, b"m").unwrap(), b"x");
 }

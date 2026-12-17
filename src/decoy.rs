@@ -17,8 +17,7 @@ pub fn generate_decoy(aad: &[u8]) -> Result<[u8; ENVELOPE_TOTAL_LEN], DecoyError
     OsRng.fill_bytes(&mut decoy_payload);
 
     // Unreachable in practice with fixed 128-byte payload; propagated defensively.
-    let envelope = seal(&decoy_key, &decoy_payload, aad)
-        .map_err(|_| DecoyError::SealFailure)?;
+    let envelope = seal(&decoy_key, &decoy_payload, aad).map_err(|_| DecoyError::SealFailure)?;
 
     // Zeroize secret decoy key and payload material
     decoy_key.zeroize();

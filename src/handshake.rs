@@ -28,7 +28,12 @@ impl InitiatorState {
         let ephemeral_pub = ephemeral.public;
         let nonce = generate_nonce();
 
-        let signature = sign_initiation(&identity_priv, &expected_responder_pub, &ephemeral_pub, &nonce);
+        let signature = sign_initiation(
+            &identity_priv,
+            &expected_responder_pub,
+            &ephemeral_pub,
+            &nonce,
+        );
 
         let payload = HandshakeInitPayload {
             initiator_identity_pub: identity_pub,
@@ -50,10 +55,7 @@ impl InitiatorState {
 
     /// Step 3: Initiator finalizes handshake by processing Responder's response.
     /// CONSUMES `self` BY MOVE so the initiator state and ephemeral key cannot be reused!
-    pub fn finalize(
-        self,
-        response: &HandshakeResponsePayload,
-    ) -> Result<RootKey, HandshakeError> {
+    pub fn finalize(self, response: &HandshakeResponsePayload) -> Result<RootKey, HandshakeError> {
         // 1. Check responder identity matches locally stored expected key
         if response.responder_identity_pub != self.expected_responder_pub {
             return Err(HandshakeError::PeerIdentityMismatch);
@@ -71,7 +73,9 @@ impl InitiatorState {
         )?;
 
         // 3. Perform Diffie-Hellman exchange (consumes self.ephemeral by move)
-        let raw_dh = self.ephemeral.diffie_hellman(&response.responder_ephemeral_pub);
+        let raw_dh = self
+            .ephemeral
+            .diffie_hellman(&response.responder_ephemeral_pub);
 
         // 4. Derive RootKey with full transcript binding
         derive_root_key(

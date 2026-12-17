@@ -1,479 +1,197 @@
 <div align="center">
 
-<img src="assets/nullpath_hero_banner.jpg" alt="NullPath Hero Banner" width="100%"/>
+<img src="assets/nullpath_hero_banner.jpg" alt="NullPath" width="60%"/>
 
-<br/>
+# NullPath
 
-### ⚡ NULLPATH ⚡
-**Zero-Trust, Multi-Path Obfuscated Secure Channel Engine**
+**An experimental secure channel in Rust that hides message sizes and sends decoys next to every real message.**
 
-*Traffic-Analysis Resistant · Constant-Size Envelopes · Transactional Zero-Mutation State Machine*
-
----
-
-[![Rust: 1.70+](https://img.shields.io/badge/rust-1.70%2B-orange.svg?style=for-the-badge&logo=rust)](https://www.rust-lang.org)
-[![License: Dual MIT/Apache-2.0](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg?style=for-the-badge)](LICENSE)
-[![Crypto: Audited Crates Only](https://img.shields.io/badge/crypto-audited%20crates%20only-informational.svg?style=for-the-badge)](#-security-architecture--scope)
-[![Author: Muhammad Abu Zar Qureshi](https://img.shields.io/badge/author-Muhammad%20Abu%20Zar%20Qureshi-blueviolet.svg?style=for-the-badge)](#-license)
-
-[Overview](#-overview) ·
-[Comparative Matrix](#-protocol-comparative-matrix) ·
-[Architecture](#-system-architecture) ·
-[Protocol Lifecycle](#-protocol-lifecycle) ·
-[Security State Machine](#-transactional-zero-mutation-state-machine) ·
-[Usage](#-quickstart--usage) ·
-[C ABI Bindings](#-c-abi--foreign-language-bindings)
-
-> **Crate name:** `decoypath` — the Rust package/crate name is `decoypath`, reflecting the core protocol mechanism. **NullPath** is the project's external name.
-
----
+[![Tests](https://github.com/muhammadabuzarqureshi/NullPath/actions/workflows/tests.yml/badge.svg)](https://github.com/muhammadabuzarqureshi/NullPath/actions/workflows/tests.yml)
+[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
+[![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue.svg)](#license)
 
 </div>
 
-## 🌌 Overview
+> [!WARNING]
+> **NullPath has had no outside security review.** It uses well-known cryptography crates, but the protocol that combines them is custom. Use it to learn and experiment. Do not use it to protect people or data that matter.
 
-Modern secure channels (TLS 1.3, Noise Protocol, Signal) protect **content confidentiality**, but leave **traffic metadata** exposed. Passive adversaries observing encrypted connections can infer communication presence, packet sizes, transmission intervals, and burst patterns — unmasking users and infrastructure without ever breaking a single cipher.
+The Rust crate is called `decoypath`. NullPath is the name of the project.
 
-**NullPath** is a cryptographic channel engine engineered in Rust to neutralize side-channel metadata analysis at the application layer.
+## What it does
 
-```
-       WITHOUT NULLPATH (Metadata Leakage)              WITH NULLPATH (Complete Obfuscation)
-  ┌────────────────────────────────────────┐     ┌────────────────────────────────────────┐
-  │ [User] ──( 128b )────────────────> [A] │     │ [User] ──( 1024b Real Envelope )─> [A] │
-  │ [User] ──( 512b )────────────────> [B] │     │ [User] ──( 1024b Decoy Envelope)─> [B] │
-  │ (Observer sees size/timing/targets)    │     │ [User] ──( 1024b Decoy Envelope)─> [C] │
-  └────────────────────────────────────────┘     │ (Observer sees N identical envelopes)  │
-                                                 └────────────────────────────────────────┘
-```
+Encryption hides what a message says, but not how long it is. NullPath does three things about that:
 
-### 🔮 Core Security Invariants
+- **Fixed size.** Every message becomes envelopes of exactly 1024 bytes, whether it holds 1 byte or 992.
+- **Decoys.** Every message is sent as *N* envelopes. One is real and the others are encrypted random data. Without the key, they look the same.
+- **A new key for every message.** Keys are used once and then wiped, so a stolen key does not open older messages.
 
-| Invariant | Description |
-|:----------|:------------|
-| 🎭 **Metadata Uniformity** | Every transmission generates *N* byte-identical 1024-byte envelopes. Real payloads are multiplexed alongside CSPRNG decoy envelopes encrypted under ephemeral keys. |
-| 🔁 **Single-Use Forward Ratchet** | Keys are derived on-demand via single-use hash ratchets and zeroized upon consumption. Past sessions remain inviolable. |
-| ⚡ **Transactional Zero-Mutation** | Forged, corrupt, or out-of-order packets fail authentication before committing any state mutation. |
-| 🧩 **Bounded Memory Execution** | O(log N) min-key eviction (`BTreeMap`) for skipped ratchet keys (`MAX_SKIPPED_KEYS = 1000`) and O(1) amortized sliding-window anti-replay store (`10,000` capacity, 300s window). |
-| 🌉 **Hardened Foreign ABI** | C ABI bindings (behind `cffi` feature flag) wrapped in `std::panic::catch_unwind` with strict buffer capacity verification and plaintext zeroization. |
+## What it does not hide
 
----
+- **When you send, how often, and to whom.** NullPath only sends when your app does. It does not send cover traffic, delay messages, or hide IP addresses.
+- **How many messages you send.** Each one is a visible group of *N* envelopes.
+- **Which paths you use.** NullPath gives you *N* envelopes. Sending them over different routes is your app's job. Anyone who sees all the routes can still link the group.
+- **The sequence number and message ID,** if your app sends them in the open. See [Sending the sequence number](#sending-the-sequence-number).
 
-## 📊 Protocol Comparative Matrix
+If you need to hide who talks to whom, use Tor or a mix network.
 
-<div align="center">
+## Use it
 
-| Security & Architectural Feature | NullPath | **TLS 1.3** | **Noise Protocol** | **Signal Protocol** | **Tor / Mixnet** |
-|:---------------------------------|:--------:|:-----------:|:------------------:|:-------------------:|:----------------:|
-| **Payload Content Confidentiality** | ✅ AEAD | ✅ AEAD | ✅ AEAD | ✅ AEAD | ✅ Onion AEAD |
-| **Payload Size Masking** | ✅ Constant (1024b) | ❌ Dynamic | ❌ Dynamic | ❌ Dynamic | ⚠️ Fixed Cells |
-| **Decoy Traffic Multiplexing** | ✅ Multi-Path CSPRNG | ❌ None | ❌ None | ❌ None | ⚠️ Cover Traffic |
-| **Traffic Metadata Obfuscation** | ✅ Application Layer | ❌ None | ❌ None | ❌ None | ✅ Routing Layer |
-| **Single-Use Key Forward Secrecy** | ✅ Hash Ratchet | ✅ Ephemeral DH | ✅ Ephemeral DH | ✅ Double Ratchet | ✅ Circuit Keys |
-| **Zero-Mutation Forgery Rejection** | ✅ 5-Step Transactional | ⚠️ Reset on Forgery | ⚠️ Session Drop | ⚠️ MAC Fail Drop | ⚠️ Cell Drop |
-| **Out-of-Order Packet Processing** | ✅ Bounded Sliding | ❌ Sequential Only | ❌ Sequential Only | ✅ Out-of-Order | ❌ Sequential |
-| **C ABI Foreign Embeddability** | ✅ Hardened C ABI | ⚠️ OpenSSL / C | ⚠️ Native C | ⚠️ libsignal | ⚠️ C / Rust Lib |
-
-</div>
-
----
-
-## 🏗️ System Architecture
-
-<div align="center">
-<img src="assets/multipath_dispatch.jpg" alt="NullPath Multi-Path Envelope Dispatch" width="80%"/>
-<br/>
-<em>Multi-Path Envelope Dispatch — Real payloads are indistinguishable from CSPRNG decoys across all N slots</em>
-</div>
-
-<br/>
-
-```mermaid
-graph TB
-    subgraph App["Host Application Layer"]
-        A["Rust Application / Messenger / Embedded Firmware"]
-    end
-
-    subgraph Core["NullPath Engine Core — decoypath crate"]
-        direction TB
-        M1["Module 1: Handshake Engine<br/>Custom 2-Pass Mutual Auth (X25519 + Ed25519)"]
-        M2["Module 2: Path Selection Engine<br/>HMAC-SHA256 Slot Selector & Ratchet Chain"]
-        M3["Module 3: Message Envelope<br/>Fixed 1024b ChaCha20-Poly1305 AEAD"]
-        M4["Module 4: Decoy Generator<br/>CSPRNG Multi-Path Slot Dispatcher"]
-        M5["Module 5: SecureChannel & Anti-Replay<br/>Transactional State Machine & O(1) Store"]
-    end
-
-    subgraph ABI["Foreign Host Layer — cffi feature gate"]
-        M6["Module 6: Hardened C ABI<br/>ffi.rs / include/decoypath.h"]
-        C_APP["C / C++ Native Executable"]
-        PY_APP["Python Host (PyO3)"]
-        NODE_APP["Node.js Host (napi-rs)"]
-    end
-
-    A -->|SecureChannel API| M5
-    A -.->|C ABI Calls| M6
-    M6 --> M5
-    C_APP --> M6
-    PY_APP --> M6
-    NODE_APP --> M6
-
-    M1 --> M5
-    M2 --> M5
-    M3 --> M5
-    M4 --> M5
-
-    style App fill:#1E1E2E,stroke:#89B4FA,color:#CDD6F4
-    style Core fill:#11111B,stroke:#A6E3A1,color:#CDD6F4
-    style ABI fill:#181825,stroke:#FAB387,color:#CDD6F4
-```
-
----
-
-## 🔄 Protocol Lifecycle
-
-### Phase 1 — Custom 2-Pass Mutually-Authenticated Key Exchange
-
-<div align="center">
-<img src="assets/handshake_auth.jpg" alt="NullPath Cryptographic Handshake Authentication" width="80%"/>
-<br/>
-<em>Dual-signed X25519 Ephemeral DH Exchange with Ed25519 Identity Binding & HKDF-SHA256 Transcript Derivation</em>
-</div>
-
-<br/>
-
-Two endpoints holding pre-shared Ed25519 identity keypairs execute a custom 2-pass ephemeral X25519 Diffie-Hellman exchange with mutual Ed25519 signature verification and HKDF-SHA256 transcript-bound key derivation:
-
-```mermaid
-sequenceDiagram
-    autonumber
-    participant I as Initiator
-    participant R as Responder
-
-    I->>I: 1. Generate Ephemeral X25519 Keypair + 16b CSPRNG Nonce
-    I->>I: 2. Compute Ed25519 Signature over Domain-Separated Transcript
-    I->>R: 3. Transmit HandshakeInitPayload (144 bytes)
-
-    R->>R: 4. Verify Initiator Ed25519 Signature & Identity Key
-    R->>R: 5. Generate Responder Ephemeral Keypair + 16b CSPRNG Nonce
-    R->>R: 6. Derive 256-bit RootKey via HKDF-SHA256 over Full Transcript
-    R->>R: 7. Compute Ed25519 Signature over Domain-Separated Transcript
-    R->>I: 8. Transmit HandshakeResponsePayload (144 bytes)
-
-    I->>I: 9. Verify Responder Ed25519 Signature
-    I->>I: 10. Derive Identical 256-bit RootKey
-
-    Note over I,R: RootKey Established. Ephemeral Key Material Zeroized on Drop.
-```
-
-> **Note:** This is a custom protocol — not an implementation of the Noise Protocol Framework. It provides mutual authentication via Ed25519 identity binding and forward secrecy via ephemeral X25519 DH, with HKDF-SHA256 transcript-bound key derivation.
-
----
-
-### Phase 2 — Forward-Secret Ratchet Key Derivation
-
-<div align="center">
-<img src="assets/forward_secrecy_ratchet.jpg" alt="NullPath Forward Secrecy Ratchet Chain" width="80%"/>
-<br/>
-<em>Single-Use Hash Ratchet Chain — Each key is derived, used once, then irreversibly zeroized. Past keys are unrecoverable.</em>
-</div>
-
-<br/>
-
-The ratchet chain derives unique per-message keys from the shared `RootKey` using domain-separated HMAC-SHA256:
-
-```
-RootKey ──HMAC──► RatchetKey[0] ──HMAC──► RatchetKey[1] ──HMAC──► RatchetKey[2] ──► ...
-                       │                       │                       │
-                    [Zeroized]              [Zeroized]              [Zeroized]
-                   after use               after use               after use
-```
-
-Each `RatchetKey[n]` is:
-- Used exactly **once** to seal/open an envelope at sequence `n`
-- Immediately **zeroized** in memory after consumption (via `zeroize` crate volatile writes)
-- **Non-invertible** — compromising `RatchetKey[n]` reveals nothing about `RatchetKey[n-1]`
-
----
-
-### Phase 3 — Obfuscated Multi-Path Dispatch
-
-Payloads (up to 992 bytes) are sealed inside fixed 1024-byte envelopes and dispatched across *N* path slots:
-
-```mermaid
-flowchart TD
-    Payload["Real User Payload (≤ 992 bytes)"] --> AEAD["Seal Payload via ChaCha20-Poly1305 AEAD<br/>Key: Current Ratchet Key | AAD: Sequence Commitment"]
-    AEAD --> HMAC["Select Target Slot Index<br/>HMAC-SHA256(RatchetKey, MessageID) mod N"]
-    HMAC --> Decoys["Generate N-1 CSPRNG Decoy Envelopes<br/>Fresh random key + random padding per decoy slot"]
-    Decoys --> Multiplex["Multiplex Target Envelope into Selected Slot Index"]
-    Multiplex --> Wire(["Transmit N Byte-Identical Envelopes (1024b each) over Network"])
-
-    style Payload fill:#1E1E2E,stroke:#89B4FA,color:#CDD6F4
-    style AEAD fill:#11111B,stroke:#A6E3A1,color:#CDD6F4
-    style HMAC fill:#181825,stroke:#F9E2AF,color:#CDD6F4
-    style Decoys fill:#181825,stroke:#FAB387,color:#CDD6F4
-    style Multiplex fill:#11111B,stroke:#CBA6F7,color:#CDD6F4
-    style Wire fill:#1E1E2E,stroke:#A6E3A1,color:#CDD6F4
-```
-
----
-
-## 🛡️ Transactional Zero-Mutation State Machine
-
-<div align="center">
-<img src="assets/zero_mutation_shield.jpg" alt="NullPath Zero-Mutation Security Shield" width="70%"/>
-<br/>
-<em>5-Layer Transactional Defense — Forged packets, replay attacks, and injection attempts are rejected with zero state mutation</em>
-</div>
-
-<br/>
-
-Incoming envelope arrays pass through a 5-step transactional pipeline ensuring **zero state mutation** on unauthenticated or forged packets:
-
-```mermaid
-flowchart TD
-    In(["Inbound Envelopes + Sequence Number + Message ID"]) --> Step1{"Step 1: Key Derivation<br/>Bootstrap / Forward / Out-of-Order"}
-    Step1 -->|"Forward Jump (seq > last)"| Step1A["Derive Ratchet Keys up to MAX_SKIP_WINDOW (1000)"]
-    Step1 -->|"Out-of-Order (seq ≤ last)"| Step1B["Borrow Stored Skipped Key (Read-Only)"]
-    Step1A --> Step2["Step 2: Compute Target Slot Index via HMAC-SHA256"]
-    Step1B --> Step2
-    Step2 --> Step3{"Step 3: AEAD Tag Authentication"}
-    Step3 -->|"Authentication Failure"| Reject(["REJECT PACKET<br/>Immediate Key Zeroization & Zero State Mutation"])
-    Step3 -->|"Authentication Success"| Step4{"Step 4: Sliding-Window Anti-Replay Check"}
-    Step4 -->|"Duplicate Detected"| Reject
-    Step4 -->|"Fresh Sequence"| Step5["Step 5: Atomic State Commit<br/>Advance Ratchet / Evict Oldest / Update Anti-Replay Store"]
-    Step5 --> Success(["RETURN DECRYPTED PAYLOAD"])
-
-    style In fill:#1E1E2E,stroke:#89B4FA,color:#CDD6F4
-    style Step3 fill:#181825,stroke:#F9E2AF,color:#CDD6F4
-    style Reject fill:#311B92,stroke:#F38BA8,color:#F38BA8
-    style Success fill:#11111B,stroke:#A6E3A1,color:#CDD6F4
-```
-
-### Why This Matters
-
-| Attack Scenario | Traditional Protocol | NullPath Response |
-|:----------------|:---------------------|:------------------|
-| **Forged packet with claimed seq=500** | Session state advanced to 500, all intermediate keys lost | Zero state mutation. Keys derived read-only, discarded on auth failure. |
-| **Replay of successfully processed packet** | Re-accepted or connection reset | `AntiReplayStore` detects duplicate → `ReplayedSequence` error |
-| **Packet flood at max skip distance** | Unbounded CPU/memory consumption | Bounded to `MAX_SKIP_WINDOW=1000` derivations, `MAX_SKIPPED_KEYS=1000` storage |
-| **Corrupt envelope on valid sequence** | AEAD failure, session may be invalidated | Auth failure → zero mutation → genuine retransmission still succeeds |
-
----
-
-## 💻 Quickstart & Usage
-
-### 1. Cargo Dependency
-
-Add `decoypath` to your `Cargo.toml`:
+The crate is **not on crates.io**. Add it from GitHub:
 
 ```toml
 [dependencies]
-decoypath = "0.1.0"
-
-# Enable C ABI bindings (optional — only needed for FFI consumers)
-# decoypath = { version = "0.1.0", features = ["cffi"] }
+decoypath = { git = "https://github.com/muhammadabuzarqureshi/NullPath", tag = "v0.2.0" }
 ```
 
----
-
-### 2. Complete End-to-End Rust Example
+A complete conversation, also in [`examples/conversation.rs`](examples/conversation.rs) (`cargo run --example conversation`):
 
 ```rust
 use decoypath::{
-    generate_identity_keypair, InitiatorState, ResponderState, SecureChannel,
+    generate_identity_keypair, InitiatorState, ResponderState, Role, SecureChannel,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // 1. Long-term identity keypairs (pre-exchanged out-of-band)
+    // 1. Long-term keys. Each side must already know the other's public key.
     let (alice_priv, alice_pub) = generate_identity_keypair();
     let (bob_priv, bob_pub) = generate_identity_keypair();
 
-    // 2. Perform custom 2-pass mutually-authenticated key exchange
-    let (alice_state, init_payload) = InitiatorState::initiate(alice_priv, bob_pub);
-    let (resp_payload, bob_root_key) =
-        ResponderState::respond(&bob_priv, Some(&alice_pub), &init_payload)?;
-    let alice_root_key = alice_state.finalize(&resp_payload)?;
+    // 2. Handshake: one message each way, 144 bytes each.
+    let (alice_state, hello) = InitiatorState::initiate(alice_priv, bob_pub);
+    let (reply, bob_root) = ResponderState::respond(&bob_priv, Some(&alice_pub), &hello)?;
+    let alice_root = alice_state.finalize(&reply)?;
 
-    // 3. Initialize Secure Channels across 4 multi-path slots
-    let mut alice_channel = SecureChannel::new(alice_root_key, 4);
-    let mut bob_channel = SecureChannel::new(bob_root_key, 4);
+    // 3. One channel each, with 4 envelopes per message. The roles must differ.
+    let mut alice = SecureChannel::new(alice_root, Role::Initiator, 4);
+    let mut bob = SecureChannel::new(bob_root, Role::Responder, 4);
 
-    // 4. Encrypt and transmit payload with decoy obfuscation
-    let message_id = b"msg_001";
-    let payload = b"Confidential transmission over NullPath";
-    let envelopes = alice_channel.send(payload, message_id)?;
+    // 4. Both sides can send at any time. Each direction counts from 0.
+    let seq = alice.next_send_seq();
+    let envelopes = alice.send(b"Hi Bob", b"a-0")?;
+    assert_eq!(bob.receive(&envelopes, seq, b"a-0")?, b"Hi Bob");
 
-    // envelopes.len() == 4  (1 real + 3 decoys, all 1024 bytes each)
+    let seq = bob.next_send_seq();
+    let envelopes = bob.send(b"Hi Alice", b"b-0")?;
+    assert_eq!(alice.receive(&envelopes, seq, b"b-0")?, b"Hi Alice");
 
-    // 5. Receive, authenticate, and decrypt payload (Sequence = 0)
-    let received_payload = bob_channel.receive(&envelopes, 0, message_id)?;
-
-    assert_eq!(received_payload, payload);
-    println!("Decrypted: {}", String::from_utf8(received_payload)?);
-
+    println!("Both messages arrived.");
     Ok(())
 }
 ```
 
----
+Pass the expected public key to `respond`. With `None`, Bob accepts anyone, and Alice's identity is not checked.
 
-## 🌉 C ABI & Foreign Language Bindings
+### Sending the sequence number
 
-NullPath exposes a hardened C ABI header in [`include/decoypath.h`](include/decoypath.h) for embedding in C, C++, Python, Go, Node.js, and any language supporting FFI. The FFI module is behind the `cffi` feature gate:
+To open a message, the receiver needs its sequence number and message ID. NullPath checks both but does not send them. You have two choices:
 
-```toml
-[dependencies]
-decoypath = { version = "0.1.0", features = ["cffi"] }
-```
+- **Your connection keeps messages in order (TCP, WebSocket).** Send neither. Both sides count from 0 and use the counter as the message ID. An observer learns nothing extra.
+- **Messages can be lost or reordered (UDP).** Send the sequence number next to the envelopes and use it as the message ID. An observer can then see the order and number of messages. Changing the number only makes the message fail.
 
-```c
-#include "decoypath.h"
-#include <stdio.h>
+Never put names, topics or times in a message ID that you send in the open.
 
-int main(void) {
-    // Query library ABI version
-    int32_t version = decoypath_abi_version();
-    printf("NullPath C ABI Version: %d\n", version);
+## Use it from C
 
-    // Generate identity keypair into caller-allocated buffers
-    uint8_t priv_key[32], pub_key[32];
-    if (decoypath_generate_identity_keypair(priv_key, pub_key) == DECOYPATH_OK) {
-        printf("Identity keypair generated successfully.\n");
-    }
-
-    // IMPORTANT: Caller must zeroize priv_key when done — Rust's
-    // Zeroize tracking does not extend across the C ABI boundary.
-    explicit_bzero(priv_key, sizeof(priv_key));
-
-    return 0;
-}
-```
-
-All `extern "C"` functions are wrapped in `std::panic::catch_unwind` — a Rust panic inside any FFI call returns a `DECOYPATH_ERR_*` code instead of unwinding across the C ABI boundary. `unsafe` is confined exclusively to the FFI boundary module (`src/ffi.rs`), where it is required for raw pointer operations and guarded by null checks, bounds verification, and panic boundaries. Zero hand-rolled cryptographic primitives — all crypto delegates to audited, published Rust crates.
-
----
-
-## 🔐 Security Architecture & Scope
-
-### In-Scope Threat Mitigations
-
-| Threat Vector | Mitigation Strategy |
-|:--------------|:--------------------|
-| **Man-in-the-Middle (MitM)** | Dual-signed Ed25519 identity exchange with HKDF-SHA256 transcript binding |
-| **Passive Traffic Analysis** | Constant 1024-byte multi-path envelopes + CSPRNG decoy path traffic generation |
-| **Replay & Injection Attacks** | Sequence-bound AAD commitment + sliding-window `AntiReplayStore` (10K capacity, 300s window) |
-| **Slot Index Guessing** | Deterministic but unpredictable HMAC-SHA256 slot selection keyed by ratchet key + message ID |
-| **Retroactive Key Compromise** | Forward-secret single-use hash ratcheting with immediate volatile-write zeroization |
-| **State Poisoning via Forgery** | 5-step transactional pipeline ensuring zero state mutation on unauthenticated envelopes |
-| **CPU Exhaustion DoS** | Per-packet cost bounded to `MAX_SKIP_WINDOW` (1000) derivations — bounded, not eliminated. Rate-limiting at the transport layer is recommended. |
-| **FFI Panic UB** | All `extern "C"` functions wrapped in `std::panic::catch_unwind` |
-
-### Out-of-Scope Boundaries
-
-| Boundary | Responsibility |
-|:---------|:---------------|
-| **C ABI Memory Zeroization** | Plaintext/key bytes copied into caller-allocated buffers (`uint8_t*`) leave Rust's `Zeroize` tracking. Caller must zeroize their own memory. |
-| **Endpoint Compromise** | Host malware, process memory dumps, or physical key extraction. |
-| **Transport Layer Metadata** | IP routing headers, TCP/UDP ports, and packet timing. NullPath operates at the application protocol layer. |
-
----
-
-## 🧪 Test Suite
-
-45 tests across 8 test modules covering every security-critical path:
-
-```
-  Test Module                    Tests   Coverage Focus
-  ───────────────────────────────────────────────────────────────
-  test_handshake                 8       Mutual auth, tampering, key isolation, zeroization
-  test_channel                   8       In-order, out-of-order, replay, forgery, zero-mutation
-  test_envelope                  9       AEAD roundtrip, tamper rejection, padding randomization
-  test_path_engine               8       Ratchet chain, slot determinism, distribution uniformity
-  test_decoy                     6       Structural indistinguishability, slot placement
-  test_anti_replay               3       Duplicate rejection, capacity eviction, fresh acceptance
-  test_ffi (cffi feature)        3       ABI version, null pointer rejection, E2E FFI handshake
-  compile_tests                  1       Ephemeral key reuse prevention (compile-time)
-  ───────────────────────────────────────────────────────────────
-  TOTAL                          45+1
-```
-
-Run the full suite:
+Build the library with the `cffi` feature. The header is [`include/decoypath.h`](include/decoypath.h) and a complete program is in [`tests/ffi_smoke_test.c`](tests/ffi_smoke_test.c).
 
 ```bash
-# Core tests (no FFI)
-cargo test
+cargo build --release --features cffi
+cc -Iinclude tests/ffi_smoke_test.c target/release/libdecoypath.a -lpthread -ldl -lm -o smoke && ./smoke
+```
 
-# Include FFI boundary tests
+- If a buffer is too small you get `DECOYPATH_ERR_BUFFER_TOO_SMALL` and the size needed. Nothing is lost, so call again.
+- `decoypath_initiator_finalize` always frees the handshake state, even when it fails.
+- Keys and messages copied into your buffers are yours to wipe.
+
+Other languages can call the same C functions. There are no ready-made Python or Node.js packages.
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant A as Initiator
+    participant B as Responder
+    A->>B: identity key, one-time key, nonce, signature (144 bytes)
+    Note over B: checks identity and signature
+    B->>A: identity key, one-time key, nonce, signature over both sides (144 bytes)
+    Note over A: checks identity and signature
+    Note over A,B: both derive the same root key with HKDF-SHA256
+```
+
+**Keys.** The root key gives two separate key chains, one for each direction. For every message, a chain makes two new values with HMAC-SHA256:
+
+```text
+message key = HMAC(chain key, "decoypath-v2-message-key")   used once, then wiped
+next chain  = HMAC(chain key, "decoypath-v2-chain-next")    replaces the chain key
+```
+
+A message key kept for a late packet can open only that packet.
+
+**Sending.** The message and random padding are sealed into a 1024-byte envelope with ChaCha20-Poly1305. HMAC picks the envelope's position from the message key and message ID, and the other positions get decoys.
+
+**Receiving.** The channel finds the key, finds the position, and checks and decrypts the envelope. Only then does it change its own state. A forged, damaged or replayed packet changes nothing, so the real one still works afterwards.
+
+**Limits**
+
+| Limit | Value |
+|---|---|
+| Message size | 992 bytes |
+| Message ID | 256 bytes |
+| Envelopes per message (C interface) | 64 |
+| Messages that may be missing before the next one | 999 |
+| Keys kept for late packets | 1000 |
+
+A forged packet can make the receiver derive up to 1000 keys before it is rejected, so limit how many packets you accept per peer.
+
+## Compared with other protocols
+
+Use one of these for real work. They are standards or widely used, and experts have studied them.
+
+| | NullPath | TLS 1.3 | Noise | Signal | Tor |
+|---|---|---|---|---|---|
+| Outside review | None | Extensive | Extensive | Extensive | Extensive |
+| Hides message size | Always, one fixed size | Optional padding | Optional padding | Some padding | Fixed-size cells |
+| Decoys | With every message | No | No | No | Some padding traffic |
+| Hides who you talk to | No | No | No | Partly (sealed sender) | Yes |
+| Out-of-order messages | Yes | No (DTLS does) | Possible, up to the app | Yes | No |
+| Recovers after a key is stolen | No, needs a new handshake | No, needs a new handshake | No, needs a new handshake | Yes | New circuits |
+
+## Security notes
+
+| Threat | What NullPath does |
+|---|---|
+| Someone in the middle | Both sides sign the handshake with Ed25519, if you check both identities |
+| Replayed packets | Every message key works once |
+| Both sides sending at once | Each direction has its own keys |
+| Forged packets | Rejected without changing any state |
+| Weak one-time keys | An all-zero shared secret is refused |
+| Stolen key | Older messages stay closed; later ones in the same direction do not |
+| Malware on your device | Nothing |
+
+The building blocks are `x25519-dalek`, `ed25519-dalek`, `chacha20poly1305`, `hkdf`, `hmac`, `sha2` and `zeroize`. `unsafe` code is only in [`src/ffi.rs`](src/ffi.rs).
+
+Found a security problem? Please [report it privately](https://github.com/muhammadabuzarqureshi/NullPath/security/advisories/new).
+
+## Tests
+
+```bash
 cargo test --features cffi
 ```
 
----
+They cover the handshake, two-way and out-of-order messages, forged and replayed packets, size limits, and the C interface. On every push GitHub runs them on Linux, Windows and macOS. It also compiles the C program and checks it for memory errors and leaks with Valgrind.
 
-## 🔧 Project Structure
+## Changes in 0.2.0
 
-```
-NullPath/
-├── Cargo.toml                    # Package manifest (crate name: decoypath)
-├── LICENSE                       # Dual MIT / Apache-2.0
-├── README.md                     # This document
-├── include/
-│   └── decoypath.h               # C ABI header for foreign bindings
-├── assets/                       # Documentation illustrations
-├── src/
-│   ├── lib.rs                    # Public API surface & re-exports
-│   ├── handshake.rs              # Module 1: Custom 2-pass mutual authentication
-│   ├── path_engine.rs            # Module 2: HMAC slot selection & ratchet chain
-│   ├── envelope.rs               # Module 3: Fixed 1024b ChaCha20-Poly1305 AEAD
-│   ├── decoy.rs                  # Module 4: CSPRNG multi-path decoy generator
-│   ├── channel.rs                # Module 5: SecureChannel state machine
-│   ├── anti_replay.rs            # Module 5b: Sliding-window anti-replay store
-│   ├── crypto.rs                 # Ephemeral X25519 keypair (move-only)
-│   ├── types.rs                  # Wire types, serialization, zeroization
-│   ├── errors.rs                 # Granular error taxonomy
-│   └── ffi.rs                    # Module 6: Hardened C ABI (behind cffi feature)
-└── tests/
-    ├── test_handshake.rs         # Handshake auth & tampering tests
-    ├── test_channel.rs           # Channel state machine & attack tests
-    ├── test_envelope.rs          # AEAD seal/open & tamper tests
-    ├── test_path_engine.rs       # Ratchet & slot selection tests
-    ├── test_decoy.rs             # Decoy indistinguishability tests
-    ├── test_anti_replay.rs       # Anti-replay store tests
-    ├── test_ffi.rs               # FFI boundary tests (cffi feature)
-    └── compile_tests/            # Compile-time safety tests
-        └── ephemeral_key_reuse.rs
-```
+Version 0.2.0 cannot talk to 0.1.0.
 
----
+- `SecureChannel::new` now needs a `Role`. In 0.1.0 both directions shared one key chain, so two people sending at once reused a key and broke the channel.
+- Message keys are separate from chain keys. In 0.1.0 a key kept for a late packet could be used to work out all later keys.
+- The C interface no longer loses a message when a buffer is too small.
+- New: `next_send_seq`, `receive_limited` and `decoypath_channel_next_send_seq`.
 
-## 🛠️ Cryptographic Stack
+Notes written while building 0.1.0 are in [`docs/history`](docs/history).
 
-| Primitive | Implementation | Purpose |
-|:----------|:---------------|:--------|
-| **X25519** | `x25519-dalek` | Ephemeral Diffie-Hellman key agreement |
-| **Ed25519** | `ed25519-dalek` (with `zeroize` feature) | Identity authentication & transcript signing |
-| **HKDF-SHA256** | `hkdf` + `sha2` | Domain-separated key derivation from DH output |
-| **HMAC-SHA256** | `hmac` + `sha2` | Ratchet chain derivation & slot index selection |
-| **ChaCha20-Poly1305** | `chacha20poly1305` (with `zeroize` feature) | Authenticated envelope encryption (AEAD) |
-| **CSPRNG** | `rand_core::OsRng` | Nonce, padding, decoy key, and ephemeral key generation |
-| **Zeroize** | `zeroize` (with `zeroize_derive`) | Deterministic volatile-write memory scrubbing of all key material |
+## License
 
-All cryptographic primitives use audited, published Rust crates. `unsafe` is confined exclusively to the FFI boundary module (`src/ffi.rs`), where it is required for raw pointer operations and guarded by null checks, bounds verification, and panic boundaries.
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), whichever you prefer.
 
----
-
-## 📜 License
-
-This project is dual-licensed under:
-- **Apache License, Version 2.0** ([LICENSE](LICENSE) or http://www.apache.org/licenses/LICENSE-2.0)
-- **MIT License** ([LICENSE](LICENSE) or http://opensource.org/licenses/MIT)
-
-Copyright (c) 2026 **Muhammad Abu Zar Qureshi**
-
----
-
-<div align="center">
-
-**Built with 🔒 by [Muhammad Abu Zar Qureshi](https://github.com/aimuhammadabuzarqureshi-cloud)**
-
-*Every message you send looks identical to every message you don't.*
-
-</div>
+Built by [Muhammad Abu Zar Qureshi](https://github.com/muhammadabuzarqureshi).

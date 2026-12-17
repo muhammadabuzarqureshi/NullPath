@@ -1,25 +1,32 @@
-use ed25519_dalek::{
-    Signature, Signer, Verifier, VerifyingKey as Ed25519PublicKey,
-};
+use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey as Ed25519PublicKey};
 use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey};
+use zeroize::Zeroize;
 
 use crate::errors::HandshakeError;
 use crate::types::{IdentityPrivateKey, RawDhSecret, RootKey};
 
 /// Ephemeral X25519 KeyPair wrapper enforcing single-use move semantics.
 ///
-/// # Compile-Time Single-Use Proof
-/// Reusing an ephemeral keypair instance results in a compile-time move error:
-/// ```compile_fail
+/// # Single use is checked by the compiler
+/// Using a keypair once compiles:
+/// ```
 /// use decoypath::crypto::EphemeralKeyPair;
-/// use x25519_dalek::PublicKey as X25519PublicKey;
 ///
+/// let peer_pub = EphemeralKeyPair::generate().public;
 /// let keypair = EphemeralKeyPair::generate();
-/// let peer_pub = X25519PublicKey::from([0u8; 32]);
-/// let _dh1 = keypair.diffie_hellman(&peer_pub); // keypair is moved here
+/// let _dh1 = keypair.diffie_hellman(&peer_pub);
+/// ```
+/// Using it a second time does not, because the first call moved it:
+/// ```compile_fail,E0382
+/// use decoypath::crypto::EphemeralKeyPair;
+///
+/// let peer_pub = EphemeralKeyPair::generate().public;
+/// let keypair = EphemeralKeyPair::generate();
+/// let _dh1 = keypair.diffie_hellman(&peer_pub);
 /// let _dh2 = keypair.diffie_hellman(&peer_pub); // ERROR: use of moved value `keypair`
 /// ```
 pub struct EphemeralKeyPair {
@@ -30,7 +37,7 @@ pub struct EphemeralKeyPair {
 impl EphemeralKeyPair {
     /// Generates a new ephemeral X25519 keypair using the OS CSPRNG.
     pub fn generate() -> Self {
-        let secret = EphemeralSecret::random_from_rng(&mut OsRng);
+        let secret = EphemeralSecret::random_from_rng(OsRng);
         let public = X25519PublicKey::from(&secret);
         Self { secret, public }
     }
@@ -150,6 +157,11 @@ pub fn derive_root_key(
     initiator_nonce: &[u8; 16],
     responder_nonce: &[u8; 16],
 ) -> Result<RootKey, HandshakeError> {
+    // A peer that sends a low-order point forces an all-zero shared secret. Refuse it.
+    if bool::from(raw_dh.0.ct_eq(&[0u8; 32])) {
+        return Err(HandshakeError::CryptoFailure);
+    }
+
     let salt = [initiator_nonce.as_slice(), responder_nonce.as_slice()].concat();
 
     let mut info = Vec::with_capacity(32 + 32 + 32 + 32 + 32);
@@ -164,5 +176,7 @@ pub fn derive_root_key(
     hkdf.expand(&info, &mut root_key_bytes)
         .map_err(|_| HandshakeError::CryptoFailure)?;
 
-    Ok(RootKey(root_key_bytes))
+    let root_key = RootKey(root_key_bytes);
+    root_key_bytes.zeroize();
+    Ok(root_key)
 }

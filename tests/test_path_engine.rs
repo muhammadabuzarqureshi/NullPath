@@ -87,17 +87,19 @@ fn test_slot_distribution_uniformity() {
 }
 
 #[test]
-fn test_ratchet_key_domain_separation() {
-    use sha2::{Digest, Sha256};
+fn chain_and_message_keys_match_hmac_sha256() {
+    // Expected values worked out with Python's hmac module.
+    let chain = RatchetKey::new([0xAAu8; 32]);
+    assert_eq!(
+        hex(&chain.derive_next().0),
+        "3ed9ac8c4087310bcff2ff5c55defaff7c72696321e0586b645a7f2facbf4179"
+    );
+    assert_eq!(
+        hex(&chain.derive_message_key().0),
+        "06fa567fee93ca8026f70a2ea3fd1af517b3b2de5e8d59389d499944b22224d4"
+    );
+}
 
-    let key_bytes = [0xAAu8; 32];
-    let k0 = RatchetKey::new(key_bytes);
-    let next = k0.derive_next();
-
-    // Bare SHA256 without domain separation tag produces a different output!
-    let mut bare_hasher = Sha256::new();
-    bare_hasher.update(&key_bytes);
-    let bare_digest: [u8; 32] = bare_hasher.finalize().into();
-
-    assert_ne!(next.0, bare_digest);
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

@@ -3,9 +3,7 @@ use decoypath::*;
 
 #[test]
 fn test_ffi_abi_version() {
-    unsafe {
-        assert_eq!(decoypath_abi_version(), 1);
-    }
+    assert_eq!(decoypath_abi_version(), 1);
 }
 
 #[test]
@@ -181,5 +179,142 @@ fn test_ffi_null_pointer_rejection() {
             ),
             DECOYPATH_ERR_NULL_POINTER
         );
+    }
+}
+
+/// Runs the handshake over the C interface and returns (initiator, responder).
+unsafe fn channel_pair(n_paths: usize) -> (*mut DecoypathChannel, *mut DecoypathChannel) {
+    let (state, response) = start_handshake(n_paths);
+    let mut initiator = std::ptr::null_mut();
+    assert_eq!(
+        decoypath_initiator_finalize(
+            state,
+            response.0.as_ptr(),
+            response.0.len(),
+            &mut initiator,
+            n_paths
+        ),
+        DECOYPATH_OK
+    );
+    (initiator, response.1)
+}
+
+unsafe fn start_handshake(
+    n_paths: usize,
+) -> (
+    *mut DecoypathInitiatorState,
+    ([u8; RESP_PAYLOAD_LEN], *mut DecoypathChannel),
+) {
+    let (mut a_priv, mut a_pub, mut b_priv, mut b_pub) =
+        ([0u8; 32], [0u8; 32], [0u8; 32], [0u8; 32]);
+    decoypath_generate_identity_keypair(a_priv.as_mut_ptr(), a_pub.as_mut_ptr());
+    decoypath_generate_identity_keypair(b_priv.as_mut_ptr(), b_pub.as_mut_ptr());
+
+    let mut state = std::ptr::null_mut();
+    let mut init = [0u8; INIT_PAYLOAD_LEN];
+    let mut init_len = init.len();
+    assert_eq!(
+        decoypath_initiator_initiate(
+            a_priv.as_ptr(),
+            b_pub.as_ptr(),
+            &mut state,
+            init.as_mut_ptr(),
+            &mut init_len
+        ),
+        DECOYPATH_OK
+    );
+    let mut responder = std::ptr::null_mut();
+    let mut resp = [0u8; RESP_PAYLOAD_LEN];
+    let mut resp_len = resp.len();
+    assert_eq!(
+        decoypath_responder_respond(
+            b_priv.as_ptr(),
+            a_pub.as_ptr(),
+            init.as_ptr(),
+            init_len,
+            resp.as_mut_ptr(),
+            &mut resp_len,
+            &mut responder,
+            n_paths
+        ),
+        DECOYPATH_OK
+    );
+    (state, (resp, responder))
+}
+
+#[test]
+fn too_small_buffers_lose_nothing() {
+    unsafe {
+        let (alice, bob) = channel_pair(2);
+        let text = b"still here";
+        let id = b"m";
+
+        // Sending: the first call fails, the retry must use the same sequence number.
+        let mut envelopes = vec![0u8; 2 * ENVELOPE_TOTAL_LEN];
+        let mut send = |capacity: usize| {
+            let mut len = capacity;
+            let code = decoypath_channel_send(
+                alice,
+                text.as_ptr(),
+                text.len(),
+                id.as_ptr(),
+                id.len(),
+                envelopes.as_mut_ptr(),
+                &mut len,
+            );
+            (code, len)
+        };
+        let full = 2 * ENVELOPE_TOTAL_LEN;
+        assert_eq!(send(10), (DECOYPATH_ERR_BUFFER_TOO_SMALL, full));
+        let mut seq = 99;
+        assert_eq!(
+            decoypath_channel_next_send_seq(alice, &mut seq),
+            DECOYPATH_OK
+        );
+        assert_eq!(seq, 0);
+        assert_eq!(send(full), (DECOYPATH_OK, full));
+        assert_eq!(
+            decoypath_channel_next_send_seq(alice, &mut seq),
+            DECOYPATH_OK
+        );
+        assert_eq!(seq, 1);
+
+        // Receiving: the first call fails, the retry must still find the message.
+        let mut out = vec![0u8; MAX_PAYLOAD_SIZE];
+        let mut receive = |capacity: usize| {
+            let mut len = capacity;
+            let code = decoypath_channel_receive(
+                bob,
+                envelopes.as_ptr(),
+                envelopes.len(),
+                0,
+                id.as_ptr(),
+                id.len(),
+                out.as_mut_ptr(),
+                &mut len,
+            );
+            (code, len)
+        };
+        assert_eq!(receive(3), (DECOYPATH_ERR_BUFFER_TOO_SMALL, text.len()));
+        assert_eq!(receive(text.len()), (DECOYPATH_OK, text.len()));
+        assert_eq!(&out[..text.len()], text);
+
+        decoypath_channel_free(alice);
+        decoypath_channel_free(bob);
+    }
+}
+
+#[test]
+fn finalize_consumes_the_state_when_another_argument_is_null() {
+    unsafe {
+        let (state, (_, responder)) = start_handshake(2);
+        let mut channel = std::ptr::null_mut();
+        assert_eq!(
+            decoypath_initiator_finalize(state, std::ptr::null(), 0, &mut channel, 2),
+            DECOYPATH_ERR_NULL_POINTER
+        );
+        assert!(channel.is_null());
+        // `state` is freed now. Under AddressSanitizer or Valgrind a leak would show here.
+        decoypath_channel_free(responder);
     }
 }

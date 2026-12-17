@@ -1,10 +1,15 @@
 [package]
 name = "decoypath"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["Muhammad Abu Zar Qureshi"]
 license = "MIT OR Apache-2.0"
-description = "NullPath: High-Performance Zero-Trust Multi-Path Obfuscated Secure Messaging Protocol and C ABI Library"
+description = "NullPath: an experimental secure channel with fixed-size envelopes and decoys, with a C interface"
+repository = "https://github.com/muhammadabuzarqureshi/NullPath"
+readme = "README.md"
+rust-version = "1.85"
+# Not published to crates.io. Remove this line to publish it.
+publish = false
 
 [lib]
 name = "decoypath"
@@ -25,6 +30,3 @@ hmac = "0.12"
 chacha20poly1305 = "0.10"
 subtle = "2.5"
 zeroize = { version = "1.7", features = ["zeroize_derive"] }
-
-[dev-dependencies]
-trybuild = "1.0"

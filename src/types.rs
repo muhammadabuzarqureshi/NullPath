@@ -1,7 +1,7 @@
+use crate::errors::HandshakeError;
 use ed25519_dalek::{Signature, SigningKey as Ed25519PrivateKey, VerifyingKey as Ed25519PublicKey};
 use x25519_dalek::PublicKey as X25519PublicKey;
 use zeroize::{Zeroize, ZeroizeOnDrop};
-use crate::errors::HandshakeError;
 
 /// Fixed byte length for HandshakeInitPayload wire encoding (32 + 32 + 16 + 64 = 144 bytes).
 pub const INIT_PAYLOAD_LEN: usize = 144;

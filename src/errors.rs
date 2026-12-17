@@ -98,8 +98,6 @@ impl std::error::Error for DecoyError {}
 /// Errors that can occur during secure channel message exchange.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChannelError {
-    /// Handshake required before secure channel operation.
-    HandshakeRequired,
     /// Sequence number was replayed or already consumed.
     ReplayedSequence,
     /// Skipped ratchet key was evicted from memory due to capacity limits.
@@ -108,8 +106,11 @@ pub enum ChannelError {
     InvalidSequence,
     /// Message ID exceeds maximum 256-byte capacity limit.
     InvalidMessageId,
-    /// Sequence number or timestamp was outside time window.
-    OutofWindow,
+    /// Payload exceeds maximum capacity (992 bytes).
+    PayloadTooLarge,
+    /// The decrypted message is longer than the limit given to `receive_limited`.
+    /// The message was not used up: call again with at least `needed` bytes.
+    BufferTooSmall { needed: usize },
     /// AEAD authentication or decryption failed.
     AuthenticationFailed,
     /// Decoy operation or envelope failure.
@@ -119,12 +120,14 @@ pub enum ChannelError {
 impl fmt::Display for ChannelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::HandshakeRequired => write!(f, "Handshake completion required"),
             Self::ReplayedSequence => write!(f, "Replayed or already consumed sequence number"),
             Self::SkippedKeyExpired => write!(f, "Skipped ratchet key was evicted from memory"),
             Self::InvalidSequence => write!(f, "Sequence number exceeds max skip window"),
             Self::InvalidMessageId => write!(f, "Message ID exceeds maximum 256-byte capacity"),
-            Self::OutofWindow => write!(f, "Message outside allowed time window"),
+            Self::PayloadTooLarge => write!(f, "Payload exceeds maximum 992-byte capacity"),
+            Self::BufferTooSmall { needed } => {
+                write!(f, "Output buffer too small, {needed} bytes needed")
+            }
             Self::AuthenticationFailed => write!(f, "Message authentication failed"),
             Self::DecoyFailure => write!(f, "Decoy channel processing error"),
         }
