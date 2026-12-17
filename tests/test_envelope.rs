@@ -1,5 +1,5 @@
 use chacha20poly1305::{
-    aead::{AeadInPlace, KeyInit},
+    aead::{AeadInOut, KeyInit},
     ChaCha20Poly1305, Nonce,
 };
 use decoypath::{open, seal, EnvelopeError, ENVELOPE_TOTAL_LEN, MAX_PAYLOAD_SIZE};
@@ -106,9 +106,9 @@ fn test_invalid_version_byte_rejected() {
     plaintext[2..4].copy_from_slice(&(10u16).to_be_bytes());
 
     let cipher = ChaCha20Poly1305::new((&key).into());
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let tag = cipher
-        .encrypt_in_place_detached(nonce, aad, &mut plaintext)
+        .encrypt_inout_detached(&nonce, aad, plaintext.as_mut_slice().into())
         .expect("Encrypt valid AEAD tag");
 
     let mut envelope = [0u8; ENVELOPE_TOTAL_LEN];
@@ -133,9 +133,9 @@ fn test_invalid_payload_len_rejected() {
     plaintext[2..4].copy_from_slice(&(0xFFFFu16).to_be_bytes()); // Oversized payload len!
 
     let cipher = ChaCha20Poly1305::new((&key).into());
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let tag = cipher
-        .encrypt_in_place_detached(nonce, aad, &mut plaintext)
+        .encrypt_inout_detached(&nonce, aad, plaintext.as_mut_slice().into())
         .expect("Encrypt valid AEAD tag");
 
     let mut envelope = [0u8; ENVELOPE_TOTAL_LEN];

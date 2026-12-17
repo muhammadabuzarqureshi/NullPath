@@ -1,6 +1,6 @@
-use rand_core::{OsRng, RngCore};
 use zeroize::Zeroize;
 
+use crate::crypto::fill_random;
 use crate::envelope::{seal, ENVELOPE_TOTAL_LEN};
 use crate::errors::DecoyError;
 
@@ -10,11 +10,11 @@ use crate::errors::DecoyError;
 /// Attempting AEAD decryption against a decoy envelope under any key fails tag authentication in constant time.
 pub fn generate_decoy(aad: &[u8]) -> Result<[u8; ENVELOPE_TOTAL_LEN], DecoyError> {
     let mut decoy_key = [0u8; 32];
-    OsRng.fill_bytes(&mut decoy_key);
+    fill_random(&mut decoy_key);
 
     // Generate random 128-byte decoy payload
     let mut decoy_payload = [0u8; 128];
-    OsRng.fill_bytes(&mut decoy_payload);
+    fill_random(&mut decoy_payload);
 
     // Unreachable in practice with fixed 128-byte payload; propagated defensively.
     let envelope = seal(&decoy_key, &decoy_payload, aad).map_err(|_| DecoyError::SealFailure)?;

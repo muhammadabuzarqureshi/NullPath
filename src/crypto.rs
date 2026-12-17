@@ -1,6 +1,7 @@
 use ed25519_dalek::{Signature, Signer, Verifier, VerifyingKey as Ed25519PublicKey};
+use getrandom::SysRng;
 use hkdf::Hkdf;
-use rand_core::{OsRng, RngCore};
+use rand_core::UnwrapErr;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey};
@@ -8,6 +9,17 @@ use zeroize::Zeroize;
 
 use crate::errors::HandshakeError;
 use crate::types::{IdentityPrivateKey, RawDhSecret, RootKey};
+
+/// The operating system's secure random number generator.
+/// Panics if the system cannot provide randomness, because no safe fallback exists.
+pub(crate) fn os_rng() -> UnwrapErr<SysRng> {
+    UnwrapErr(SysRng)
+}
+
+/// Fills `out` with secure random bytes from the operating system.
+pub(crate) fn fill_random(out: &mut [u8]) {
+    getrandom::fill(out).expect("the operating system must provide random bytes");
+}
 
 /// Ephemeral X25519 KeyPair wrapper enforcing single-use move semantics.
 ///
@@ -37,7 +49,7 @@ pub struct EphemeralKeyPair {
 impl EphemeralKeyPair {
     /// Generates a new ephemeral X25519 keypair using the OS CSPRNG.
     pub fn generate() -> Self {
-        let secret = EphemeralSecret::random_from_rng(OsRng);
+        let secret = EphemeralSecret::random_from_rng(&mut os_rng());
         let public = X25519PublicKey::from(&secret);
         Self { secret, public }
     }
@@ -60,7 +72,7 @@ pub fn generate_identity_keypair() -> (IdentityPrivateKey, Ed25519PublicKey) {
 /// Generates a random 16-byte nonce from OS CSPRNG.
 pub fn generate_nonce() -> [u8; 16] {
     let mut nonce = [0u8; 16];
-    OsRng.fill_bytes(&mut nonce);
+    fill_random(&mut nonce);
     nonce
 }
 

@@ -49,7 +49,7 @@ impl IdentityPrivateKey {
 
     /// Generates a new random Ed25519 identity private key.
     pub fn generate() -> Self {
-        let key = Ed25519PrivateKey::generate(&mut rand_core::OsRng);
+        let key = Ed25519PrivateKey::generate(&mut crate::crypto::os_rng());
         Self(key)
     }
 

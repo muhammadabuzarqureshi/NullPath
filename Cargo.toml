@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 description = "NullPath: an experimental secure channel with fixed-size envelopes and decoys, with a C interface"
 repository = "https://github.com/muhammadabuzarqureshi/NullPath"
 readme = "README.md"
-rust-version = "1.85"
+rust-version = "1.88"
 # Not published to crates.io. Remove this line to publish it.
 publish = false
 
@@ -20,13 +20,13 @@ default = []
 cffi = []
 
 [dependencies]
-x25519-dalek = "2.0"
-ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
-rand_core = "0.6"
-hkdf = "0.12"
-sha2 = "0.10"
-hmac = "0.12"
-# Note: chacha20poly1305 0.10 automatically zeroizes key state on drop via zeroize dep (no manifest feature flag)
-chacha20poly1305 = "0.10"
-subtle = "2.5"
-zeroize = { version = "1.7", features = ["zeroize_derive"] }
+x25519-dalek = { version = "3.0", features = ["zeroize"] }
+ed25519-dalek = { version = "3.0", features = ["rand_core", "zeroize"] }
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
+hkdf = "0.13"
+hmac = "0.13"
+sha2 = "0.11"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+rand_core = "0.10"
+subtle = "2.6"
+zeroize = { version = "1.8", features = ["zeroize_derive"] }

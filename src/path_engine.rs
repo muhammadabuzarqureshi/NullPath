@@ -1,4 +1,4 @@
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -70,7 +70,7 @@ impl std::fmt::Debug for RatchetKey {
 }
 
 fn hmac_sha256(key: &[u8; 32], label: &[u8]) -> RatchetKey {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(label);
     let mut digest = mac.finalize().into_bytes();
     let mut out = [0u8; 32];

@@ -1,10 +1,10 @@
 use chacha20poly1305::{
-    aead::{AeadInPlace, KeyInit},
+    aead::{AeadInOut, KeyInit},
     ChaCha20Poly1305, Nonce, Tag,
 };
-use rand_core::{OsRng, RngCore};
 use zeroize::Zeroize;
 
+use crate::crypto::fill_random;
 use crate::errors::EnvelopeError;
 
 /// Fixed total size of every decoypath envelope (1024 bytes).
@@ -46,7 +46,7 @@ pub fn seal(
 
     // Generate random 12-byte CSPRNG Nonce
     let mut nonce_bytes = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    fill_random(&mut nonce_bytes);
     envelope[0..NONCE_LEN].copy_from_slice(&nonce_bytes);
 
     // Build 996-byte plaintext buffer with version, payload_len, payload, and CSPRNG padding
@@ -58,15 +58,15 @@ pub fn seal(
 
     plaintext[4..4 + payload.len()].copy_from_slice(payload);
     if 4 + payload.len() < PLAINTEXT_LEN {
-        OsRng.fill_bytes(&mut plaintext[4 + payload.len()..PLAINTEXT_LEN]);
+        fill_random(&mut plaintext[4 + payload.len()..PLAINTEXT_LEN]);
     }
 
     // ChaCha20Poly1305 AEAD Encryption
     let cipher = ChaCha20Poly1305::new(key.into());
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
 
     let tag = cipher
-        .encrypt_in_place_detached(nonce, aad, &mut plaintext)
+        .encrypt_inout_detached(&nonce, aad, plaintext.as_mut_slice().into())
         .map_err(|_| EnvelopeError::EncryptionFailure)?;
 
     envelope[NONCE_LEN..NONCE_LEN + CIPHERTEXT_LEN].copy_from_slice(&plaintext);
@@ -84,19 +84,19 @@ pub fn open(
     envelope: &[u8; ENVELOPE_TOTAL_LEN],
     aad: &[u8],
 ) -> Result<Vec<u8>, EnvelopeError> {
-    let nonce_bytes = &envelope[0..NONCE_LEN];
+    let mut nonce = Nonce::default();
+    nonce.copy_from_slice(&envelope[..NONCE_LEN]);
     let ciphertext_bytes = &envelope[NONCE_LEN..NONCE_LEN + CIPHERTEXT_LEN];
-    let tag_bytes = &envelope[NONCE_LEN + CIPHERTEXT_LEN..ENVELOPE_TOTAL_LEN];
+    let mut tag = Tag::default();
+    tag.copy_from_slice(&envelope[NONCE_LEN + CIPHERTEXT_LEN..]);
 
     let cipher = ChaCha20Poly1305::new(key.into());
-    let nonce = Nonce::from_slice(nonce_bytes);
-    let tag = Tag::from_slice(tag_bytes);
 
     let mut buffer = [0u8; PLAINTEXT_LEN];
     buffer.copy_from_slice(ciphertext_bytes);
 
     cipher
-        .decrypt_in_place_detached(nonce, aad, &mut buffer, tag)
+        .decrypt_inout_detached(&nonce, aad, buffer.as_mut_slice().into(), &tag)
         .map_err(|_| EnvelopeError::DecryptionFailure)?;
 
     if buffer[0] != 0x01 {

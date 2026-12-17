@@ -19,7 +19,7 @@ jobs:
         rust: [stable]
         include:
           - os: ubuntu-latest
-            rust: "1.85" # the oldest version we support, see Cargo.toml
+            rust: "1.88" # the oldest version we support, see Cargo.toml
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
