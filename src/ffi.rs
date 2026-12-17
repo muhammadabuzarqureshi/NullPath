@@ -379,7 +379,7 @@ pub unsafe extern "C" fn decoypath_channel_receive(
         }
 
         if envelopes_len == 0
-            || envelopes_len % ENVELOPE_TOTAL_LEN != 0
+            || !envelopes_len.is_multiple_of(ENVELOPE_TOTAL_LEN)
             || envelopes_len > MAX_N_PATHS * ENVELOPE_TOTAL_LEN
         {
             return DECOYPATH_ERR_INVALID_PAYLOAD;
